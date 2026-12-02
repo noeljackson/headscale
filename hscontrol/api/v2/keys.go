@@ -29,6 +29,9 @@ const (
 	// keyTypeClient is an OAuth client (client-credentials). Multiplexed onto the
 	// keys resource exactly as Tailscale does.
 	keyTypeClient = "client"
+	// keyTypeFederated is a Workload Identity Federation principal. Multiplexed
+	// onto the keys resource exactly as Tailscale does.
+	keyTypeFederated = "federated"
 )
 
 // KeyCapabilities maps a resource to the actions a key permits. Headscale
@@ -60,42 +63,54 @@ type KeyDeviceCreateCapabilities struct {
 
 // CreateKeyRequest is the POST body. It is multiplexed by keyType: "auth"
 // (default) creates a machine auth key from Capabilities; "client" creates an
-// OAuth client from the top-level Scopes and Tags. expirySeconds is plain
-// seconds (unlike the response, see Key).
+// OAuth client from the top-level Scopes and Tags; "federated" creates a
+// Workload Identity Federation principal from Issuer, Subject, Audience,
+// CustomClaimRules, Scopes, and Tags. expirySeconds is plain seconds (unlike
+// the response, see Key).
 type CreateKeyRequest struct {
 	// Unknown properties are ignored, as Tailscale's API does.
 	_ struct{} `additionalProperties:"true"`
 
-	KeyType string `doc:"Key kind: \"auth\" (default) or \"client\" (OAuth client)." json:"keyType,omitempty"`
+	KeyType string `doc:"Key kind: \"auth\" (default), \"client\" (OAuth client), or \"federated\" (workload identity)." json:"keyType,omitempty"`
 	// Capabilities is optional: an auth key carries device-create capabilities,
-	// but an OAuth client (keyType:"client") has none and the Tailscale clients
-	// omit the field entirely, so it must not be required.
+	// but OAuth clients and federated identities have none and the Tailscale
+	// clients omit the field entirely, so it must not be required.
 	Capabilities  *KeyCapabilities `json:"capabilities,omitempty"`
 	ExpirySeconds int64            `doc:"Lifetime in seconds, 0 to 90 days; 0 or omitted means 90 days. Auth keys only." json:"expirySeconds,omitempty"`
 	Description   string           `json:"description,omitempty"                                                         maxLength:"50"`
-	// Scopes and Tags are top-level and apply only to keyType "client" (an OAuth
-	// client). Auth-key tags live under Capabilities.Devices.Create.Tags.
-	Scopes []string `doc:"OAuth scopes granted to the client. keyType=client only." json:"scopes,omitempty"`
-	Tags   []string `doc:"Tags the client may assign. keyType=client only."         json:"tags,omitempty"`
+	// Scopes and Tags are top-level and apply to keyType "client" and "federated".
+	// Auth-key tags live under Capabilities.Devices.Create.Tags.
+	Scopes []string `doc:"OAuth scopes granted to the client or federated identity. keyType=client or keyType=federated only." json:"scopes,omitempty"`
+	Tags   []string `doc:"Tags the client or federated identity may assign. keyType=client or keyType=federated only."         json:"tags,omitempty"`
+	// Workload Identity Federation fields (keyType "federated" only).
+	Issuer           string            `doc:"OIDC issuer URL. keyType=federated only."                                                        json:"issuer,omitempty"`
+	Subject          string            `doc:"Subject glob pattern matched against the JWT sub claim. keyType=federated only."                 json:"subject,omitempty"`
+	Audience         string            `doc:"Expected JWT aud claim; defaults to <server_url>/<id>. keyType=federated only."                  json:"audience,omitempty"`
+	CustomClaimRules map[string]string `doc:"Map of JWT claim names to glob patterns that must all match. keyType=federated only."            json:"customClaimRules,omitempty"`
 }
 
-// Key is the Tailscale key response, shared by auth keys and OAuth clients.
-// expirySeconds is emitted in seconds to match the Tailscale spec; the secret
-// key is present only at creation.
+// Key is the Tailscale key response, shared by auth keys, OAuth clients, and
+// federated identities. expirySeconds is emitted in seconds to match the
+// Tailscale spec; the secret key is present only at creation.
 type Key struct {
-	ID            string          `json:"id"`
-	KeyType       string          `json:"keyType"`
-	Key           string          `json:"key,omitempty"`
-	Description   string          `json:"description,omitempty"`
-	ExpirySeconds int64           `json:"expirySeconds,omitempty"`
-	Created       time.Time       `json:"created"`
-	Expires       *time.Time      `json:"expires,omitempty"`
-	Revoked       *time.Time      `json:"revoked,omitempty"`
-	Invalid       bool            `json:"invalid"`
-	Capabilities  KeyCapabilities `json:"capabilities"`
-	Scopes        []string        `json:"scopes,omitempty"`
-	Tags          []string        `json:"tags,omitempty"`
-	UserID        string          `json:"userId,omitempty"`
+	ID               string            `json:"id"`
+	KeyType          string            `json:"keyType"`
+	Key              string            `json:"key,omitempty"`
+	Description      string            `json:"description,omitempty"`
+	ExpirySeconds    int64             `json:"expirySeconds,omitempty"`
+	Created          time.Time         `json:"created"`
+	Updated          *time.Time        `json:"updated,omitempty"`
+	Expires          *time.Time        `json:"expires,omitempty"`
+	Revoked          *time.Time        `json:"revoked,omitempty"`
+	Invalid          bool              `json:"invalid"`
+	Capabilities     KeyCapabilities   `json:"capabilities"`
+	Scopes           []string          `json:"scopes,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	UserID           string            `json:"userId,omitempty"`
+	Audience         string            `json:"audience,omitempty"`
+	Issuer           string            `json:"issuer,omitempty"`
+	Subject          string            `json:"subject,omitempty"`
+	CustomClaimRules map[string]string `json:"customClaimRules,omitempty"`
 }
 
 type (
@@ -112,6 +127,12 @@ type (
 	keyByIDInput struct {
 		Tailnet string `path:"tailnet"`
 		KeyID   string `path:"keyId"`
+	}
+
+	updateKeyInput struct {
+		Tailnet string `path:"tailnet"`
+		KeyID   string `path:"keyId"`
+		Body    CreateKeyRequest
 	}
 
 	keyOutput struct {
@@ -140,8 +161,8 @@ func registerKeys(api huma.API, b Backend) {
 		OperationID:  "createKey",
 		Method:       http.MethodPost,
 		Path:         "/api/v2/tailnet/{tailnet}/keys",
-		Summary:      "Create an auth key or OAuth client",
-		Description:  "Requires the `auth_keys` scope for an auth key, or `oauth_keys` for an OAuth client (an admin API key is all-access).",
+		Summary:      "Create an auth key, OAuth client, or federated identity",
+		Description:  "Requires the `auth_keys` scope for an auth key, or `oauth_keys` for an OAuth client or federated identity (an admin API key is all-access).",
 		Tags:         keysTags,
 		Security:     security,
 		Middlewares:  huma.Middlewares{requireCreateKeyScope(api)},
@@ -161,6 +182,8 @@ func registerKeys(api huma.API, b Backend) {
 		switch in.Body.KeyType {
 		case keyTypeClient:
 			return createOAuthClient(ctx, b, in.Body)
+		case keyTypeFederated:
+			return createFederatedIdentity(ctx, b, in.Body)
 		case "", keyTypeAuth:
 			return createAuthKey(ctx, b, in.Body)
 		default:
@@ -206,15 +229,20 @@ func registerKeys(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		// An OAuth client id is a hex string distinct from a numeric auth-key id,
-		// so a client lookup that hits is authoritative; otherwise fall through to
-		// the auth-key path. The lookup is gated on the caller actually holding
-		// oauth_keys:read so a token without it cannot tell a real client id (403)
-		// from an unknown key (404) — i.e. no client-existence oracle.
+		// An OAuth client or federated identity id is a hex string distinct from a
+		// numeric auth-key id, so a lookup that hits is authoritative; otherwise
+		// fall through to the auth-key path. The lookup is gated on the caller
+		// actually holding oauth_keys:read so a token without it cannot tell a
+		// real client id (403) from an unknown key (404) — i.e. no existence oracle.
 		if requireKeyScope(ctx, scope.OAuthKeysRead) == nil {
 			client, err := b.State.GetOAuthClientByClientID(in.KeyID)
 			if err == nil {
 				return &keyOutput{Body: oauthClientToKey(client, "")}, nil
+			}
+
+			fi, err := b.State.GetFederatedIdentityByClientID(in.KeyID)
+			if err == nil {
+				return &keyOutput{Body: federatedIdentityToKey(fi)}, nil
 			}
 		}
 
@@ -231,12 +259,42 @@ func registerKeys(api huma.API, b Backend) {
 		return &keyOutput{Body: keyFromStored(key)}, nil
 	})
 
+	huma.Register(api, requireScope(huma.Operation{
+		OperationID:  "updateKey",
+		Method:       http.MethodPut,
+		Path:         "/api/v2/tailnet/{tailnet}/keys/{keyId}",
+		Summary:      "Update a federated identity",
+		Description:  "Replaces the configuration of an existing federated identity (`keyType: \"federated\"`).",
+		Tags:         keysTags,
+		Security:     security,
+		MaxBodyBytes: maxBodyBytes,
+		Errors: []int{
+			http.StatusBadRequest,
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+		},
+	}, scope.OAuthKeys), func(ctx context.Context, in *updateKeyInput) (*keyOutput, error) {
+		err := requireDefaultTailnet(in.Tailnet)
+		if err != nil {
+			return nil, err
+		}
+
+		if in.Body.KeyType != "" && in.Body.KeyType != keyTypeFederated {
+			return nil, huma.Error400BadRequest(
+				"only keyType \"federated\" can be updated",
+			)
+		}
+
+		return setFederatedIdentity(ctx, b, in.KeyID, in.Body)
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID:   "deleteKey",
 		Method:        http.MethodDelete,
 		Path:          "/api/v2/tailnet/{tailnet}/keys/{keyId}",
-		Summary:       "Delete an auth key or OAuth client",
-		Description:   "Requires the `auth_keys` scope for an auth key, or `oauth_keys` for an OAuth client (an admin API key is all-access).",
+		Summary:       "Delete an auth key, OAuth client, or federated identity",
+		Description:   "Requires the `auth_keys` scope for an auth key, or `oauth_keys` for an OAuth client or federated identity (an admin API key is all-access).",
 		Tags:          keysTags,
 		Security:      security,
 		DefaultStatus: http.StatusOK,
@@ -264,6 +322,21 @@ func registerKeys(api huma.API, b Backend) {
 				err = b.State.RevokeOAuthClient(in.KeyID)
 				if err != nil {
 					return nil, mapError("deleting oauth client", err)
+				}
+
+				return &deleteKeyOutput{}, nil
+			}
+
+			_, err = b.State.GetFederatedIdentityByClientID(in.KeyID)
+			if err == nil {
+				err = requireKeyScope(ctx, scope.OAuthKeys)
+				if err != nil {
+					return nil, err
+				}
+
+				err = b.State.RevokeFederatedIdentity(in.KeyID)
+				if err != nil {
+					return nil, mapError("deleting federated identity", err)
 				}
 
 				return &deleteKeyOutput{}, nil
@@ -345,6 +418,19 @@ func listKeys(ctx context.Context, b Backend, in *listKeysInput) (*listKeysOutpu
 			}
 
 			out.Body.Keys = append(out.Body.Keys, oauthClientToKey(&clients[i], ""))
+		}
+
+		identities, err := b.State.ListFederatedIdentities()
+		if err != nil {
+			return nil, huma.Error500InternalServerError("listing federated identities", err)
+		}
+
+		for i := range identities {
+			if identities[i].Revoked != nil {
+				continue
+			}
+
+			out.Body.Keys = append(out.Body.Keys, federatedIdentityToKey(&identities[i]))
 		}
 	}
 
@@ -503,42 +589,72 @@ func createAuthKey(ctx context.Context, b Backend, body CreateKeyRequest) (*keyO
 	return &keyOutput{Body: keyFromNew(pak, body)}, nil
 }
 
-// createOAuthClient creates an OAuth client (keyType:"client"). The client secret
-// is returned once, here.
-func createOAuthClient(ctx context.Context, b Backend, body CreateKeyRequest) (*keyOutput, error) {
+// validateOAuthPrincipalRequest enforces the shared scope and tag rules for
+// OAuth clients and federated identities.
+func validateOAuthPrincipalRequest(ctx context.Context, scopes, tags []string) error {
 	err := requireKeyScope(ctx, scope.OAuthKeys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	if len(body.Scopes) == 0 {
-		return nil, huma.Error400BadRequest("an OAuth client must declare at least one scope")
+	if len(scopes) == 0 {
+		return huma.Error400BadRequest("an OAuth client must declare at least one scope")
 	}
 
 	// Tailscale: tags are mandatory when the scopes include devices:core or
-	// auth_keys, because such a client mints tagged, tailnet-owned credentials.
-	if scope.RequiresTags(scope.Parse(body.Scopes)) && len(body.Tags) == 0 {
-		return nil, huma.Error400BadRequest(
+	// auth_keys, because such a principal mints tagged, tailnet-owned credentials.
+	if scope.RequiresTags(scope.Parse(scopes)) && len(tags) == 0 {
+		return huma.Error400BadRequest(
 			"tags are required when scopes include devices:core or auth_keys",
 		)
 	}
 
-	// A client created by an OAuth token may not be granted a scope the token
-	// lacks, or an oauth_keys token could mint an all-access client and
-	// escalate. Its tags must be within the token's tags. Every caller, an admin
-	// API key too, may only name tags defined in policy (probe-R).
+	// A principal created or updated by an OAuth token may not be granted a
+	// scope the token lacks, or an oauth_keys token could mint an all-access
+	// principal and escalate.
 	if tokenScopes, isOAuth := principalScopes(ctx); isOAuth {
 		var refused []string
 
-		for _, s := range body.Scopes {
+		for _, s := range scopes {
 			if !scope.Grants(scope.Parse(tokenScopes), scope.Scope(s)) {
 				refused = append(refused, s)
 			}
 		}
 
 		if len(refused) > 0 {
-			return nil, huma.Error403Forbidden(fmt.Sprintf("actor cannot set scopes: %v", refused))
+			return huma.Error403Forbidden(fmt.Sprintf("actor cannot set scopes: %v", refused))
 		}
+	}
+
+	return nil
+}
+
+func checkOAuthPrincipalTags(ctx context.Context, tags []string) func(state.TagPolicy) error {
+	return func(pol state.TagPolicy) error {
+		err := undefinedTagsRefused(pol, tags)
+		if err != nil {
+			return err
+		}
+
+		// A tagged token may still create an untagged "all" principal, whose
+		// tokens then take any tag: Tailscale allows it (probe-U U1a,
+		// U1h-U1j).
+		if tokenTags, isOAuth := principalTags(ctx); isOAuth {
+			if unowned := unownedTags(pol, tags, tokenTags); len(unowned) > 0 {
+				return tagsRefused("", unowned)
+			}
+		}
+
+		return nil
+	}
+}
+
+// createOAuthClient creates an OAuth client (keyType:"client"). The client secret
+// is returned once, here.
+func createOAuthClient(ctx context.Context, b Backend, body CreateKeyRequest) (*keyOutput, error) {
+	err := validateOAuthPrincipalRequest(ctx, body.Scopes, body.Tags)
+	if err != nil {
+		return nil, err
 	}
 
 	c := db.NewOAuthClient{Scopes: body.Scopes, Tags: body.Tags, Description: body.Description}
@@ -551,20 +667,10 @@ func createOAuthClient(ctx context.Context, b Backend, body CreateKeyRequest) (*
 	// policy write, so the client is stored under the policy that allowed it.
 	var refused error
 
-	stored, secret, err := b.State.CreateOAuthClientIf(c, func(pol state.TagPolicy) error {
-		refused = undefinedTagsRefused(pol, body.Tags)
-		if refused != nil {
-			return refused
-		}
+	tagCheck := checkOAuthPrincipalTags(ctx, body.Tags)
 
-		// A tagged token may still create an untagged "all" client, whose
-		// tokens then take any tag: Tailscale allows it (probe-U U1a,
-		// U1h-U1j).
-		if tokenTags, isOAuth := principalTags(ctx); isOAuth {
-			if unowned := unownedTags(pol, body.Tags, tokenTags); len(unowned) > 0 {
-				refused = tagsRefused("", unowned)
-			}
-		}
+	stored, secret, err := b.State.CreateOAuthClientIf(c, func(pol state.TagPolicy) error {
+		refused = tagCheck(pol)
 
 		return refused
 	})
@@ -577,6 +683,99 @@ func createOAuthClient(ctx context.Context, b Backend, body CreateKeyRequest) (*
 	}
 
 	return &keyOutput{Body: oauthClientToKey(db.OAuthClientFromCredential(stored), secret)}, nil
+}
+
+// createFederatedIdentity creates a Workload Identity Federation principal
+// (keyType:"federated"). Federated identities hold no static secret.
+func createFederatedIdentity(ctx context.Context, b Backend, body CreateKeyRequest) (*keyOutput, error) {
+	err := validateOAuthPrincipalRequest(ctx, body.Scopes, body.Tags)
+	if err != nil {
+		return nil, err
+	}
+
+	var audienceBase string
+	if b.Cfg != nil {
+		audienceBase = b.Cfg.ServerURL
+	}
+
+	c := db.NewFederatedIdentity{
+		Issuer:           body.Issuer,
+		Subject:          body.Subject,
+		Audience:         body.Audience,
+		AudienceBase:     audienceBase,
+		CustomClaimRules: body.CustomClaimRules,
+		Scopes:           body.Scopes,
+		Tags:             body.Tags,
+		Description:      body.Description,
+	}
+
+	if uid, ok := ownerUser(ctx); ok {
+		c.CreatedBy = &uid
+	}
+
+	var refused error
+
+	tagCheck := checkOAuthPrincipalTags(ctx, body.Tags)
+
+	stored, err := b.State.CreateFederatedIdentityIf(c, func(pol state.TagPolicy) error {
+		refused = tagCheck(pol)
+
+		return refused
+	})
+
+	switch {
+	case refused != nil:
+		return nil, refused
+	case err != nil:
+		return nil, mapError("creating federated identity", err)
+	}
+
+	return &keyOutput{Body: federatedIdentityToKey(stored)}, nil
+}
+
+// setFederatedIdentity replaces the configuration of an existing federated
+// identity (PUT /api/v2/tailnet/{tailnet}/keys/{keyId}).
+func setFederatedIdentity(ctx context.Context, b Backend, clientID string, body CreateKeyRequest) (*keyOutput, error) {
+	err := validateOAuthPrincipalRequest(ctx, body.Scopes, body.Tags)
+	if err != nil {
+		return nil, err
+	}
+
+	var audienceBase string
+	if b.Cfg != nil {
+		audienceBase = b.Cfg.ServerURL
+	}
+
+	u := db.UpdateFederatedIdentity{
+		ClientID:         clientID,
+		Issuer:           body.Issuer,
+		Subject:          body.Subject,
+		Audience:         body.Audience,
+		AudienceBase:     audienceBase,
+		CustomClaimRules: body.CustomClaimRules,
+		Scopes:           body.Scopes,
+		Tags:             body.Tags,
+		Description:      body.Description,
+	}
+
+	var refused error
+
+	tagCheck := checkOAuthPrincipalTags(ctx, body.Tags)
+
+	updated, err := b.State.UpdateFederatedIdentityIf(u, func(pol state.TagPolicy) error {
+		refused = tagCheck(pol)
+
+		return refused
+	})
+
+	switch {
+	case refused != nil:
+		return nil, refused
+	case err != nil:
+		return nil, mapError("updating federated identity", err)
+	}
+
+	return &keyOutput{Body: federatedIdentityToKey(updated)}, nil
 }
 
 // findKeyByID looks up a stored pre-auth key by its (stringified) id with a
@@ -686,6 +885,36 @@ func oauthClientToKey(client *types.OAuthClient, secret string) Key {
 
 	if client.UserID != nil {
 		key.UserID = strconv.FormatUint(uint64(*client.UserID), util.Base10)
+	}
+
+	return key
+}
+
+// federatedIdentityToKey builds the keys response for a Workload Identity
+// Federation principal. Federated identities have no static secret, so Key is
+// always empty.
+func federatedIdentityToKey(fi *types.FederatedIdentity) Key {
+	key := Key{
+		ID:               fi.ClientID,
+		KeyType:          keyTypeFederated,
+		Description:      fi.Description,
+		Created:          timeOrZero(fi.CreatedAt),
+		Updated:          fi.UpdatedAt,
+		Scopes:           emptyIfNil(fi.Scopes),
+		Tags:             emptyIfNil(fi.Tags),
+		Audience:         fi.Audience,
+		Issuer:           fi.Issuer,
+		Subject:          fi.Subject,
+		CustomClaimRules: fi.CustomClaimRules,
+	}
+
+	if fi.Revoked != nil {
+		key.Revoked = fi.Revoked
+		key.Invalid = true
+	}
+
+	if fi.UserID != nil {
+		key.UserID = strconv.FormatUint(uint64(*fi.UserID), util.Base10)
 	}
 
 	return key

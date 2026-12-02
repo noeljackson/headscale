@@ -99,8 +99,9 @@ type Headscale struct {
 	// The three APIs, built once and shared by the TCP router and the unix
 	// socket: /api/v1 is the legacy API, /api/v2 the Tailscale API and
 	// /api/headscale/v0 Headscale's own.
-	apisOnce      sync.Once
-	connectedSeen func() time.Time // nil is the wall clock; set only by tests
+	apisOnce            sync.Once
+	connectedSeen       func() time.Time // nil is the wall clock; set only by tests
+	federatedHTTPClient *http.Client     // nil uses default bounded client; set only by tests
 	// TODO(0.33): remove with /api/v1: legacyAPI.
 	legacyAPI, tailscaleAPI, headscaleAPI http.Handler
 
@@ -1527,10 +1528,11 @@ func (h *Headscale) apiHandlers() (http.Handler, http.Handler, http.Handler) {
 		})
 
 		h.tailscaleAPI, _ = apiv2.Handler(apiv2.Backend{
-			State:     h.state,
-			Change:    h.Change,
-			Cfg:       h.cfg,
-			Connected: h.isConnected,
+			State:      h.state,
+			Change:     h.Change,
+			Cfg:        h.cfg,
+			Connected:  h.isConnected,
+			HTTPClient: h.federatedHTTPClient,
 		})
 
 		h.headscaleAPI = apiv0.Handler(apiv0.Backend{
@@ -1595,6 +1597,15 @@ func (h *Headscale) SetConnectedSeenForTest(tb testing.TB, now func() time.Time)
 	tb.Helper()
 
 	h.connectedSeen = now
+}
+
+// SetFederatedHTTPClientForTest sets the HTTP client used by the v2 federated
+// token-exchange handler for OIDC discovery and JWKS fetches. It must be called
+// before the first HTTPHandler or SocketHandler.
+func (h *Headscale) SetFederatedHTTPClientForTest(tb testing.TB, c *http.Client) {
+	tb.Helper()
+
+	h.federatedHTTPClient = c
 }
 
 // StartBatcherForTest initialises and starts the map response batcher.

@@ -70,9 +70,10 @@ type serverConfig struct {
 	certProvider          hsdns.Provider
 	prefixV4              netip.Prefix
 	// revokedRetention is nil for the default; 0 is a value of its own.
-	revokedRetention *time.Duration
-	policyFile       string
-	connectedSeen    func() time.Time
+	revokedRetention    *time.Duration
+	policyFile          string
+	connectedSeen       func() time.Time
+	federatedHTTPClient *http.Client
 }
 
 func defaultServerConfig() *serverConfig {
@@ -90,6 +91,13 @@ func defaultServerConfig() *serverConfig {
 // node, so the minute a test expects is the one the server prints.
 func WithConnectedSeen(now func() time.Time) ServerOption {
 	return func(c *serverConfig) { c.connectedSeen = now }
+}
+
+// WithFederatedHTTPClient sets the HTTP client used for OIDC discovery and JWKS
+// fetches during federated token exchange (for example an httptest TLS server's
+// client).
+func WithFederatedHTTPClient(client *http.Client) ServerOption {
+	return func(c *serverConfig) { c.federatedHTTPClient = client }
 }
 
 // WithPolicyFile reads the policy from path, and watches it as a server does.
@@ -259,7 +267,7 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 		cfg.DNSConfig.Nameservers.Global = sc.dnsResolvers
 	}
 
-	return start(tb, cfg, sc.ephemeralTimeout, sc.realListener, sc.connectedSeen)
+	return start(tb, cfg, sc.ephemeralTimeout, sc.realListener, sc.connectedSeen, sc.federatedHTTPClient)
 }
 
 // NewServerFromConfig starts cfg, as loaded, as a test server. Only the
@@ -271,12 +279,12 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 func NewServerFromConfig(tb testing.TB, cfg types.Config) *TestServer {
 	tb.Helper()
 
-	return start(tb, cfg, cfg.Node.Ephemeral.InactivityTimeout, false, nil)
+	return start(tb, cfg, cfg.Node.Ephemeral.InactivityTimeout, false, nil, nil)
 }
 
 // start runs cfg through [hscontrol.NewHeadscale], then sets the ephemeral
 // timeout and starts the server's subsystems and listener.
-func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, realListener bool, connectedSeen func() time.Time) *TestServer {
+func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, realListener bool, connectedSeen func() time.Time, federatedHTTPClient *http.Client) *TestServer {
 	tb.Helper()
 
 	app, err := hscontrol.NewHeadscale(&cfg)
@@ -286,6 +294,10 @@ func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, real
 
 	if connectedSeen != nil {
 		app.SetConnectedSeenForTest(tb, connectedSeen)
+	}
+
+	if federatedHTTPClient != nil {
+		app.SetFederatedHTTPClientForTest(tb, federatedHTTPClient)
 	}
 
 	// Validate's floor is for clients that reconnect over real networks;

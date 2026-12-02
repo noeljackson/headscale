@@ -82,6 +82,17 @@ operator is OAuth-only. Supporting OAuth lets all of them drive Headscale.
   `credentials` table: a public id/prefix plus a **SHA-256** hash of the
   256-bit secret (no JWT, no signing keys). `OAuthClient` and
   `OAuthAccessToken` live in `types/oauth.go` and `db/oauth.go`.
+- **Workload Identity Federation (`keyType:"federated"`)** lives on the same
+  `/api/v2/tailnet/-/keys` resource (including `PUT /api/v2/tailnet/-/keys/{keyId}`
+  for updates) and stores trust policies (`issuer`, `subject`, `audience`,
+  `customClaimRules`, `scopes`, `tags`) in `federated_identities` with no static
+  secret. `POST /api/v2/oauth/token-exchange` (`federated_exchange.go`) verifies
+  an asymmetric OIDC ID token (JWT) against the issuer's discovered JWKS, matches
+  `iss`, `aud`, wildcard `sub`, and `customClaimRules` (supporting scalar and
+  string-array claims), and mints a standard 1-hour `hskey-oauthtok-…` access
+  token bound to the federated identity. Stock `tailscale up --client-id=<id>
+  --id-token=<jwt>` (`feature/identityfederation`) works unchanged; see
+  `TestAPIv2FederatedIdentity_TailscaleSDKAndClient` in `servertest/`.
 
 ## OAuth with the tailscale client and GitHub Action
 

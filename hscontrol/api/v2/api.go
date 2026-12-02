@@ -42,6 +42,9 @@ type Backend struct {
 	// online through the disconnect grace period, but only a stream can
 	// carry a c2n request.
 	Connected func(types.NodeID) bool
+	// HTTPClient is used for outbound OIDC discovery and JWKS fetches during
+	// federated token exchange. Nil uses a default client with a bounded timeout.
+	HTTPClient *http.Client
 }
 
 // security is the requirement applied to authenticated operations: an API key
