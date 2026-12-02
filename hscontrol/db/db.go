@@ -83,6 +83,11 @@ func NewHeadscaleDatabase(cfg *types.Config) (*HSDatabase, error) {
 			return err
 		}
 
+		err = ensureFederatedIdentitiesTable(tx)
+		if err != nil {
+			return err
+		}
+
 		err = tx.AutoMigrate(&types.Node{}, &types.Policy{})
 		if err != nil {
 			return err
@@ -905,6 +910,13 @@ WHERE tags IS NOT NULL AND tags != '[]' AND tags != '' AND tags != 'null'
 			// flag keeps meaning what it meant.
 			ID:       "202611252300-credential-first-used",
 			Migrate:  addCredentialFirstUsed,
+			Rollback: func(db *gorm.DB) error { return nil },
+		},
+		{
+			// Workload Identity Federation principals: OIDC trust policies
+			// exchanged for short-lived OAuth access tokens.
+			ID:       "202612022100-federated-identities",
+			Migrate:  ensureFederatedIdentitiesTable,
 			Rollback: func(db *gorm.DB) error { return nil },
 		},
 	}

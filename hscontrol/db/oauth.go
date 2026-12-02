@@ -298,25 +298,38 @@ func (hsdb *HSDatabase) MintAccessToken(
 		CreatedAt:  &now,
 	}
 
-	// The mint locks the client's row while it is not revoked: a revoke that
-	// is open holds the mint until it commits, and the mint then refuses, so
-	// no token is minted after the revoke answered.
+	// The mint locks the issuing client's row (OAuth client or federated
+	// identity) while it is not revoked: a revoke that is open holds the mint
+	// until it commits, and the mint then refuses, so no token is minted after
+	// the revoke answered.
 	err := hsdb.Write(func(tx *gorm.DB) error {
-		err := holdRow(tx, "kind = ? AND identifier = ?", types.CredentialOAuthClient, clientID)
+		err := holdIssuingClient(tx, clientID)
 		if errors.Is(err, ErrCredentialEnded) {
-			var n int64
+			var oauthCount int64
 
 			err = tx.Model(&types.Credential{}).
-				Where("kind = ? AND identifier = ?", types.CredentialOAuthClient, clientID).Count(&n).Error
+				Where("kind = ? AND identifier = ?", types.CredentialOAuthClient, clientID).Count(&oauthCount).Error
 			if err != nil {
 				return err
 			}
 
-			if n == 0 {
-				return ErrOAuthClientNotFound
+			if oauthCount > 0 {
+				return ErrOAuthClientRevoked
 			}
 
-			return ErrOAuthClientRevoked
+			var fedCount int64
+
+			err = tx.Model(&types.FederatedIdentity{}).
+				Where("client_id = ?", clientID).Count(&fedCount).Error
+			if err != nil {
+				return err
+			}
+
+			if fedCount > 0 {
+				return ErrFederatedIdentityRevoked
+			}
+
+			return ErrOAuthClientNotFound
 		}
 
 		if err != nil {
@@ -379,18 +392,30 @@ func AuthenticateAccessToken(rx *gorm.DB, tokenStr string) (*types.OAuthAccessTo
 		return nil, ErrAccessTokenExpired
 	}
 
-	// Bind validity to the issuing client: a token whose client has been
-	// revoked or deleted is rejected. This closes a mint/revoke race (where a
-	// token could be inserted after the client's tokens were purged) and any
-	// orphan left by manual deletion or a future soft-revoke path.
+	// Bind validity to the issuing principal (OAuth client or federated
+	// identity): a token whose issuer has been revoked or deleted is rejected.
+	// This closes a mint/revoke race (where a token could be inserted after
+	// the issuer's tokens were purged) and any orphan left by manual deletion.
 	var client types.Credential
 
 	err = rx.First(&client, "kind = ? AND identifier = ?", types.CredentialOAuthClient, token.ClientID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && client.Revoked != nil) {
-		return nil, ErrAccessTokenClientRevoked
-	}
+	switch {
+	case err == nil:
+		if client.Revoked != nil {
+			return nil, ErrAccessTokenClientRevoked
+		}
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		var fi types.FederatedIdentity
 
-	if err != nil {
+		fiErr := rx.First(&fi, "client_id = ?", token.ClientID).Error
+		if errors.Is(fiErr, gorm.ErrRecordNotFound) || (fiErr == nil && fi.Revoked != nil) {
+			return nil, ErrAccessTokenClientRevoked
+		}
+
+		if fiErr != nil {
+			return nil, fmt.Errorf("looking up issuing federated identity: %w: %w", ErrCredentialStore, fiErr)
+		}
+	default:
 		return nil, fmt.Errorf("looking up issuing oauth client: %w: %w", ErrCredentialStore, err)
 	}
 

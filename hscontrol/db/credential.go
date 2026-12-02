@@ -97,7 +97,8 @@ func (hsdb *HSDatabase) DestroyRevokedCredentialsBefore(cutoff time.Time) (int64
 
 		// A short piece is the last: what is left is held, or not revoked.
 		if seen < idsPerStatement {
-			return total, nil
+			fedTotal, err := hsdb.destroyRevokedFederatedIdentitiesBefore(cutoff)
+			return total + fedTotal, err
 		}
 	}
 }
@@ -208,13 +209,24 @@ func holdCredential(tx *gorm.DB, id uint64) error {
 	}
 
 	if maker.Kind == types.CredentialOAuthToken {
-		err = holdRow(tx, "kind = ? AND identifier = ?", types.CredentialOAuthClient, maker.ClientID)
+		err = holdIssuingClient(tx, maker.ClientID)
 		if err != nil {
 			return err
 		}
 	}
 
 	return holdRow(tx, "id = ?", id)
+}
+
+// holdIssuingClient locks the unrevoked OAuth client or federated identity
+// that owns clientID, or returns [ErrCredentialEnded].
+func holdIssuingClient(tx *gorm.DB, clientID string) error {
+	err := holdRow(tx, "kind = ? AND identifier = ?", types.CredentialOAuthClient, clientID)
+	if !errors.Is(err, ErrCredentialEnded) {
+		return err
+	}
+
+	return holdFederatedIdentityRow(tx, clientID)
 }
 
 // holdRow locks the credential that cond matches while it is not revoked, or

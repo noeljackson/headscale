@@ -3029,6 +3029,22 @@ func (s *State) CreateOAuthClientIf(c hsdb.NewOAuthClient, check func(TagPolicy)
 	return m.stored, m.secret, err
 }
 
+// CreateFederatedIdentityIf creates the federated identity c describes when
+// check passes. See [underPolicy].
+func (s *State) CreateFederatedIdentityIf(c hsdb.NewFederatedIdentity, check func(TagPolicy) error) (*types.FederatedIdentity, error) {
+	return underPolicy(s, check, func(tx *gorm.DB) (*types.FederatedIdentity, error) {
+		return hsdb.CreateFederatedIdentityFrom(tx, c)
+	})
+}
+
+// UpdateFederatedIdentityIf replaces the mutable configuration of a federated
+// identity when check passes. See [underPolicy].
+func (s *State) UpdateFederatedIdentityIf(u hsdb.UpdateFederatedIdentity, check func(TagPolicy) error) (*types.FederatedIdentity, error) {
+	return underPolicy(s, check, func(tx *gorm.DB) (*types.FederatedIdentity, error) {
+		return hsdb.UpdateFederatedIdentityFrom(tx, u)
+	})
+}
+
 // underPolicy runs check with the policy, then write in one transaction,
 // under the lock that every policy write takes. What the check reads of the
 // policy, such as which tags a token may give, then holds for the write: a
@@ -3288,6 +3304,22 @@ func (s *State) ListOAuthClients() ([]types.OAuthClient, error) {
 // RevokeOAuthClient revokes a client and deletes the access tokens it issued.
 func (s *State) RevokeOAuthClient(clientID string) error {
 	return s.db.RevokeOAuthClient(clientID)
+}
+
+// GetFederatedIdentityByClientID returns a federated identity by its public client id.
+func (s *State) GetFederatedIdentityByClientID(clientID string) (*types.FederatedIdentity, error) {
+	return s.db.GetFederatedIdentityByClientID(clientID)
+}
+
+// ListFederatedIdentities returns every federated identity.
+func (s *State) ListFederatedIdentities() ([]types.FederatedIdentity, error) {
+	return s.db.ListFederatedIdentities()
+}
+
+// RevokeFederatedIdentity revokes a federated identity and deletes the access
+// tokens it issued.
+func (s *State) RevokeFederatedIdentity(clientID string) error {
+	return s.db.RevokeFederatedIdentity(clientID)
 }
 
 // MintAccessToken stores a new scoped access token for an OAuth client.

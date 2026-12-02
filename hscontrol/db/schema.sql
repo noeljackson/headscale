@@ -71,6 +71,26 @@ CREATE TABLE credentials(
 CREATE UNIQUE INDEX idx_credentials_identifier ON credentials(kind, identifier);
 CREATE INDEX idx_credentials_user_id ON credentials(user_id);
 
+CREATE TABLE federated_identities(
+  id integer PRIMARY KEY AUTOINCREMENT,
+  client_id text NOT NULL,
+  issuer text NOT NULL,
+  subject text NOT NULL,
+  audience text NOT NULL,
+  custom_claim_rules text,
+  scopes text,
+  tags text,
+  description text,
+  user_id integer,
+  created_at datetime,
+  updated_at datetime,
+  revoked datetime,
+
+  CONSTRAINT fk_federated_identities_user FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX idx_federated_identities_client_id ON federated_identities(client_id);
+CREATE INDEX idx_federated_identities_user_id ON federated_identities(user_id);
+
 CREATE TABLE nodes(
   id integer PRIMARY KEY AUTOINCREMENT,
   machine_key text,
